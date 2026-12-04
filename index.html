@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRI viewer</title>
+<style>
+:root {
+  --bg: #0d0f12; --panel: #161a1f; --line: #262c34; --text: #e7e9ec; --muted: #98a2ad;
+  --ax: #4ea1ff; --cor: #3fcf7f; --sag: #ffa94d;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.muted { color: var(--muted); }
+select, button {
+  font: inherit; color: var(--text); background: #20252d;
+  border: 1px solid #333a45; border-radius: 6px; padding: 4px 9px;
+}
+button { cursor: pointer; }
+button:hover { background: #29303a; }
+button.on { background: #2f4d78; border-color: #4a73ad; }
+#scan { min-width: 250px; }
+input[type=range] { accent-color: #8db6ff; width: 100%; margin: 0; }
+main { flex: 1; min-height: 0; display: grid; gap: 10px; padding: 10px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap; }
+.bar .title { font-weight: 600; }
+.grow { flex: 1; }
+.count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.seg { display: inline-flex; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.stage { position: relative; flex: 1; min-height: 0; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#cv3d { cursor: grab; }
+#cv3d.dragging { cursor: grabbing; }
+.flat canvas { cursor: crosshair; }
+.views { display: grid; gap: 10px; min-height: 0; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.bottom { display: flex; align-items: center; gap: 10px; padding: 4px 10px 9px; }
+.bottom select { padding: 2px 6px; font-size: 12px; flex: none; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.dot.ax { background: var(--ax); } .dot.cor { background: var(--cor); } .dot.sag { background: var(--sag); }
+.settings { padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 11px; overflow: auto; }
+.settings .row { display: grid; grid-template-columns: 78px 1fr; align-items: center; gap: 10px; color: var(--muted); }
+.settings .check { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.tips { color: var(--muted); font-size: 12px; margin: 2px 0 0; padding-left: 16px; }
+.tips li { margin: 3px 0; }
+.overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--muted); background: rgba(13, 15, 18, 0.6); pointer-events: none; }
+.hidden { display: none !important; }
+.off { opacity: 0.35; pointer-events: none; }
+.error { padding: 8px 14px; background: #4a1d1d; color: #ffd7d7; }
+@media (max-width: 900px) {
+  body { overflow: auto; }
+  main { grid-template-columns: 1fr; grid-template-rows: 70vh 130vh; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>MRI viewer</h1>
+  <label class="muted">Scan <select id="scan" aria-label="Scan"></select></label>
+  <span class="muted" id="status"></span>
+</header>
+<div id="error" class="error hidden"></div>
+<main>
+  <section class="panel">
+    <div class="bar">
+      <span class="title">3D</span>
+      <div class="seg">
+        <button id="mode-cut" class="on" title="Cut part of the head away to reveal the slices">Cut away</button>
+        <button id="mode-planes" title="Show the three slices inside a see-through head">Slice planes</button>
+      </div>
+      <span class="grow"></span>
+      <button data-view="reset">Reset</button>
+      <button data-view="front">Front</button>
+      <button data-view="left">Left</button>
+      <button data-view="right">Right</button>
+      <button data-view="top">Top</button>
+    </div>
+    <div class="stage" id="stage3d">
+      <canvas id="cv3d"></canvas>
+      <div class="overlay" id="ov3d">Loading…</div>
+    </div>
+  </section>
+  <section class="views">
+    <div class="panel flat">
+      <div class="bar"><span class="dot ax"></span><span class="title">Axial</span><span class="muted">bottom → top</span><span class="grow"></span><span class="count" id="n-ax"></span></div>
+      <div class="stage"><canvas id="cv-ax"></canvas></div>
+      <div class="bottom">
+        <input type="range" id="sl-ax" min="0" max="1" value="0" aria-label="Axial slice">
+        <select id="cut-ax" aria-label="Axial cut"><option value="1">Cut away above</option><option value="-1">Cut away below</option><option value="0">No cut</option></select>
+      </div>
+    </div>
+    <div class="panel flat">
+      <div class="bar"><span class="dot cor"></span><span class="title">Coronal</span><span class="muted">front → back</span><span class="grow"></span><span class="count" id="n-cor"></span></div>
+      <div class="stage"><canvas id="cv-cor"></canvas></div>
+      <div class="bottom">
+        <input type="range" id="sl-cor" min="0" max="1" value="0" aria-label="Coronal slice">
+        <select id="cut-cor" aria-label="Coronal cut"><option value="-1">Cut away front</option><option value="1">Cut away back</option><option value="0">No cut</option></select>
+      </div>
+    </div>
+    <div class="panel flat">
+      <div class="bar"><span class="dot sag"></span><span class="title">Sagittal</span><span class="muted">right → left</span><span class="grow"></span><span class="count" id="n-sag"></span></div>
+      <div class="stage"><canvas id="cv-sag"></canvas></div>
+      <div class="bottom">
+        <input type="range" id="sl-sag" min="0" max="1" value="0" aria-label="Sagittal slice">
+        <select id="cut-sag" aria-label="Sagittal cut"><option value="-1">Cut away right side</option><option value="1">Cut away left side</option><option value="0">No cut</option></select>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="bar"><span class="title">Display</span><span class="grow"></span><button id="reset-display">Reset</button></div>
+      <div class="settings">
+        <label class="row"><span>Brightness</span><input type="range" id="bright" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <label class="row"><span>Contrast</span><input type="range" id="contrast" min="0.5" max="3" step="0.05" value="1"></label>
+        <label class="check"><input type="checkbox" id="cross" checked> Show crosshairs</label>
+        <ul class="tips">
+          <li>Click or drag in a flat view to move the other two slices to that spot.</li>
+          <li>Scroll over a flat view to step through its slices.</li>
+          <li>Drag the 3D view to turn it, scroll to zoom, double-click to reset.</li>
+          <li>Right and left (R, L) are the patient's own sides.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="scans/index.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  // Volume axes: 0 = x (patient's right -> left), 1 = y (front -> back), 2 = z (bottom -> top).
+  const AXIS_KEY = ["sag", "cor", "ax"];
+  const VIEW_AXIS = { ax: 2, cor: 1, sag: 0 };
+  const LABELS = { ax: ["R", "L", "A", "P"], cor: ["R", "L", "S", "I"], sag: ["A", "P", "S", "I"] }; // left, right, top, bottom
+  const DEFAULT_CAM = { az: -125, el: 20, zoom: 1 };
+  const PRESETS = {
+    reset: DEFAULT_CAM,
+    front: { az: -90, el: 0, zoom: 1 },
+    left: { az: 0, el: 0, zoom: 1 },
+    right: { az: 180, el: 0, zoom: 1 },
+    top: { az: 90, el: 89, zoom: 1 },
+  };
+  const css = getComputedStyle(document.documentElement);
+  const COLORS = { ax: css.getPropertyValue("--ax").trim(), cor: css.getPropertyValue("--cor").trim(), sag: css.getPropertyValue("--sag").trim() };
+
+  const state = {
+    index: [], scan: null, cache: new Map(),
+    pos: [0, 0, 0], frac: [0.5, 0.5, 0.6],
+    cut: [-1, -1, 1],          // per axis: 0 no cut, +1 remove the higher side, -1 remove the lower side
+    mode: 0,                   // 0 cut away, 1 slice planes
+    bright: 0, contrast: 1, cross: true,
+    cam: Object.assign({}, DEFAULT_CAM),
+    busyUntil: 0,
+  };
+  const debug = (window.__viewer = { state, ready: false, frames: 0 });
+
+  function showError(msg) { const e = $("error"); e.textContent = msg; e.classList.remove("hidden"); }
+  function overlay3d(msg) { const o = $("ov3d"); o.textContent = msg || ""; o.classList.toggle("hidden", !msg); }
+
+  // ---------- brightness / contrast lookup ----------
+  const LUT = new Uint32Array(256);
+  const LITTLE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  function buildLut() {
+    for (let v = 0; v < 256; v++) {
+      const g = clamp(Math.round(((v / 255 - 0.5) * state.contrast + 0.5 + state.bright) * 255), 0, 255);
+      LUT[v] = LITTLE ? ((255 << 24) | (g << 16) | (g << 8) | g) >>> 0 : ((g << 24) | (g << 16) | (g << 8) | 255) >>> 0;
+    }
+  }
+
+  // ---------- flat views ----------
+  function fillSlice(key, out) {
+    const [nx, ny, nz] = state.scan.dims, v = state.scan.vol, [i, j, k] = state.pos;
+    let p = 0;
+    if (key === "ax") {            // x: right -> left, y: front -> back
+      const base = nx * ny * k;
+      for (let y = 0; y < ny; y++) { const row = base + nx * y; for (let x = 0; x < nx; x++) out[p++] = LUT[v[row + x]]; }
+    } else if (key === "cor") {    // x: right -> left, y: top -> bottom
+      for (let y = 0; y < nz; y++) { const row = nx * (j + ny * (nz - 1 - y)); for (let x = 0; x < nx; x++) out[p++] = LUT[v[row + x]]; }
+    } else {                       // x: front -> back, y: top -> bottom
+      for (let y = 0; y < nz; y++) { const base = i + nx * ny * (nz - 1 - y); for (let x = 0; x < ny; x++) out[p++] = LUT[v[base + nx * x]]; }
+    }
+  }
+
+  class Flat {
+    constructor(key) {
+      this.key = key; this.axis = VIEW_AXIS[key];
+      this.canvas = $("cv-" + key); this.ctx = this.canvas.getContext("2d");
+      this.buf = document.createElement("canvas"); this.bctx = this.buf.getContext("2d");
+      this.img = null; this.px = null; this.fit = null; this.acc = 0; this.dragging = false;
+      const c = this.canvas;
+      c.addEventListener("pointerdown", (e) => { if (!state.scan) return; this.dragging = true; c.setPointerCapture(e.pointerId); this.pick(e); });
+      c.addEventListener("pointermove", (e) => { if (this.dragging) this.pick(e); });
+      const stop = () => { this.dragging = false; };
+      c.addEventListener("pointerup", stop);
+      c.addEventListener("pointercancel", stop);
+      c.addEventListener("wheel", (e) => {
+        if (!state.scan) return;
+        e.preventDefault();
+        this.acc += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
+        let moved = 0;
+        while (Math.abs(this.acc) >= 40) { moved += this.acc > 0 ? -1 : 1; this.acc -= Math.sign(this.acc) * 40; }
+        if (moved) setPos(this.axis, state.pos[this.axis] + moved);
+      }, { passive: false });
+    }
+    size() {
+      const [nx, ny, nz] = state.scan.dims;
+      return this.key === "ax" ? [nx, ny] : this.key === "cor" ? [nx, nz] : [ny, nz];
+    }
+    pick(e) {
+      const f = this.fit; if (!f) return;
+      const r = this.canvas.getBoundingClientRect(), s = this.canvas.width / Math.max(1, r.width);
+      const x = clamp(Math.floor(((e.clientX - r.left) * s - f.ox) / f.s), 0, f.w - 1);
+      const y = clamp(Math.floor(((e.clientY - r.top) * s - f.oy) / f.s), 0, f.h - 1);
+      const nz = state.scan.dims[2];
+      if (this.key === "ax") { setPos(0, x); setPos(1, y); }
+      else if (this.key === "cor") { setPos(0, x); setPos(2, nz - 1 - y); }
+      else { setPos(1, x); setPos(2, nz - 1 - y); }
+    }
+    draw() {
+      const ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+      if (!state.scan) return;
+      const [w, h] = this.size();
+      if (!this.img || this.img.width !== w || this.img.height !== h) {
+        this.buf.width = w; this.buf.height = h;
+        this.img = this.bctx.createImageData(w, h);
+        this.px = new Uint32Array(this.img.data.buffer);
+      }
+      fillSlice(this.key, this.px);
+      this.bctx.putImageData(this.img, 0, 0);
+      const dpr = W / Math.max(1, this.canvas.clientWidth), pad = 4 * dpr;
+      const s = Math.min((W - 2 * pad) / w, (H - 2 * pad) / h);
+      const dw = w * s, dh = h * s, ox = (W - dw) / 2, oy = (H - dh) / 2;
+      this.fit = { ox, oy, s, w, h };
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(this.buf, ox, oy, dw, dh);
+      if (state.cross) {
+        const [i, j, k] = state.pos, nz = state.scan.dims[2];
+        let vx, vc, hy, hc;
+        if (this.key === "ax") { vx = i; vc = COLORS.sag; hy = j; hc = COLORS.cor; }
+        else if (this.key === "cor") { vx = i; vc = COLORS.sag; hy = nz - 1 - k; hc = COLORS.ax; }
+        else { vx = j; vc = COLORS.cor; hy = nz - 1 - k; hc = COLORS.ax; }
+        const X = ox + (vx + 0.5) * s, Y = oy + (hy + 0.5) * s;
+        ctx.lineWidth = Math.max(1, dpr); ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = vc; ctx.beginPath(); ctx.moveTo(X, oy); ctx.lineTo(X, oy + dh); ctx.stroke();
+        ctx.strokeStyle = hc; ctx.beginPath(); ctx.moveTo(ox, Y); ctx.lineTo(ox + dw, Y); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      const [L, R, T, B] = LABELS[this.key], m = 6 * dpr;
+      ctx.fillStyle = "rgba(231, 233, 236, 0.75)";
+      ctx.font = Math.round(11 * dpr) + "px -apple-system, system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left"; ctx.fillText(L, ox + m, oy + dh / 2);
+      ctx.textAlign = "right"; ctx.fillText(R, ox + dw - m, oy + dh / 2);
+      ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillText(T, ox + dw / 2, oy + m);
+      ctx.textBaseline = "bottom"; ctx.fillText(B, ox + dw / 2, oy + dh - m);
+    }
+  }
+
+  // ---------- 3D view (WebGL 2 ray casting) ----------
+  const VS = `#version 300 es
+in vec2 aPos;
+out vec2 vNdc;
+void main() { vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+  const FS = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+in vec2 vNdc;
+out vec4 outColor;
+uniform sampler3D uVol;
+uniform sampler3D uMask;
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamFwd;
+uniform float uTanHalf;
+uniform float uAspect;
+uniform vec3 uHalf;
+uniform vec3 uCut;
+uniform vec3 uCutDir;
+uniform int uMode;
+uniform float uBright;
+uniform float uContrast;
+uniform float uStep;
+uniform vec3 uTexel;
+uniform vec3 uLight;
+uniform float uPix;
+const int MAX_STEPS = 1200;
+
+vec3 toTex(vec3 p) { return p / (2.0 * uHalf) + 0.5; }
+float maskAt(vec3 p) { return textureLod(uMask, toTex(p), 0.0).r; }
+float volAt(vec3 p) { return textureLod(uVol, toTex(p), 0.0).r; }
+vec3 grey(float v) { return vec3(clamp((v - 0.5) * uContrast + 0.5 + uBright, 0.0, 1.0)); }
+float comp(vec3 v, int a) { return a == 0 ? v.x : (a == 1 ? v.y : v.z); }
+vec3 planeColor(int a) { return a == 0 ? vec3(1.0, 0.66, 0.30) : (a == 1 ? vec3(0.25, 0.81, 0.50) : vec3(0.31, 0.63, 1.0)); }
+
+// Outline slice face a where another plane crosses it, in that slice's colour.
+vec3 outline(vec3 col, vec3 p, int a, float w, bool cutsOnly) {
+  for (int b = 0; b < 3; b++) {
+    if (b == a || (cutsOnly && comp(uCutDir, b) == 0.0)) continue;
+    float plane = (comp(uCut, b) - 0.5) * 2.0 * comp(uHalf, b);
+    if (abs(comp(p, b) - plane) < w) return mix(col, planeColor(a), 0.9);
+  }
+  return col;
+}
+
+// A little light on each slice face so the faces of the cut read as separate walls.
+vec3 faceShade(vec3 col, int a, vec3 rd) {
+  vec3 n = vec3(a == 0 ? 1.0 : 0.0, a == 1 ? 1.0 : 0.0, a == 2 ? 1.0 : 0.0);
+  if (dot(n, rd) > 0.0) n = -n;
+  return col * (0.84 + 0.16 * max(dot(n, uLight), 0.0));
+}
+
+bool hitBox(vec3 ro, vec3 rd, out float t0, out float t1) {
+  vec3 inv = 1.0 / rd;
+  vec3 a = (-uHalf - ro) * inv;
+  vec3 b = (uHalf - ro) * inv;
+  vec3 lo = min(a, b);
+  vec3 hi = max(a, b);
+  t0 = max(max(lo.x, lo.y), max(lo.z, 0.0));
+  t1 = min(min(hi.x, hi.y), hi.z);
+  return t1 > t0;
+}
+
+// The cut-away part is an intersection of half-spaces, so along a ray it is one interval [r0, r1].
+void cutAxis(int id, float s, float c, float hs, float o, float d, inout float r0, inout float r1, inout int a1) {
+  if (s == 0.0) return;
+  float plane = (c - 0.5) * 2.0 * hs;
+  float od = (o - plane) * s;
+  float dd = d * s;
+  if (abs(dd) < 1e-9) {
+    if (od <= 0.0) { r0 = 1e30; r1 = -1e30; }
+  } else {
+    float tc = -od / dd;
+    if (dd > 0.0) r0 = max(r0, tc);
+    else if (tc < r1) { r1 = tc; a1 = id; }
+  }
+}
+
+// 0 = nothing, 1 = flat face (show the slice), 2 = outer surface of the head
+int march(vec3 ro, vec3 rd, float ta, float tb, out float tHit) {
+  tHit = ta;
+  if (tb <= ta) return 0;
+  if (maskAt(ro + rd * ta) > 0.5) return 1;
+  float tPrev = ta;
+  float t = ta;
+  for (int i = 0; i < MAX_STEPS; i++) {
+    t = min(t + uStep, tb);
+    if (maskAt(ro + rd * t) > 0.5) {
+      float lo = tPrev;
+      float hi = t;
+      for (int k = 0; k < 6; k++) {
+        float mid = 0.5 * (lo + hi);
+        if (maskAt(ro + rd * mid) > 0.5) hi = mid; else lo = mid;
+      }
+      tHit = hi;
+      return 2;
+    }
+    if (t >= tb) break;
+    tPrev = t;
+  }
+  return 0;
+}
+
+vec3 normalAt(vec3 p) {
+  vec3 c = toTex(p);
+  vec3 e = uTexel * 2.0;
+  vec3 g = vec3(
+    textureLod(uMask, c + vec3(e.x, 0.0, 0.0), 0.0).r - textureLod(uMask, c - vec3(e.x, 0.0, 0.0), 0.0).r,
+    textureLod(uMask, c + vec3(0.0, e.y, 0.0), 0.0).r - textureLod(uMask, c - vec3(0.0, e.y, 0.0), 0.0).r,
+    textureLod(uMask, c + vec3(0.0, 0.0, e.z), 0.0).r - textureLod(uMask, c - vec3(0.0, 0.0, e.z), 0.0).r);
+  float len = length(g);
+  return len > 1e-5 ? -g / len : -normalize(p + vec3(1e-5));
+}
+
+vec3 shade(vec3 p, vec3 rd, vec3 n) {
+  if (dot(n, rd) > 0.0) n = -n;
+  float diff = max(dot(n, uLight), 0.0);
+  float spec = pow(max(dot(n, normalize(uLight - rd)), 0.0), 40.0);
+  return vec3(0.80, 0.75, 0.71) * (0.22 + 0.78 * diff) + vec3(0.16) * spec;
+}
+
+void planeHit(int id, float c, float hs, float o, float d, vec3 ro, vec3 rd, float t0, float t1, inout float tp, inout int ap) {
+  if (abs(d) < 1e-9) return;
+  float t = ((c - 0.5) * 2.0 * hs - o) / d;
+  if (t > t0 && t < t1 && t < tp && maskAt(ro + rd * t) > 0.5) { tp = t; ap = id; }
+}
+
+void main() {
+  vec3 rd = normalize(uCamFwd + vNdc.x * uTanHalf * uAspect * uCamRight + vNdc.y * uTanHalf * uCamUp);
+  rd += 1e-7 * vec3(equal(rd, vec3(0.0)));
+  vec3 ro = uCamPos;
+  vec3 bg = mix(vec3(0.04, 0.045, 0.055), vec3(0.10, 0.11, 0.13), 0.5 + 0.5 * vNdc.y);
+  float t0;
+  float t1;
+  if (!hitBox(ro, rd, t0, t1)) { outColor = vec4(bg, 1.0); return; }
+
+  if (uMode == 1) {
+    float tp = 1e30;
+    int ap = -1;
+    planeHit(0, uCut.x, uHalf.x, ro.x, rd.x, ro, rd, t0, t1, tp, ap);
+    planeHit(1, uCut.y, uHalf.y, ro.y, rd.y, ro, rd, t0, t1, tp, ap);
+    planeHit(2, uCut.z, uHalf.z, ro.z, rd.z, ro, rd, t0, t1, tp, ap);
+    vec3 col = bg;
+    if (ap >= 0) {
+      vec3 q = ro + rd * tp;
+      col = outline(faceShade(grey(volAt(q)), ap, rd), q, ap, tp * uPix * 1.5, false);
+    }
+    float ts;
+    if (march(ro, rd, t0, min(t1, tp), ts) == 2) {
+      vec3 p = ro + rd * ts;
+      vec3 n = normalAt(p);
+      float fres = pow(1.0 - abs(dot(n, rd)), 3.0);
+      col = mix(col, shade(p, rd, n), 0.10 + 0.5 * fres);
+    }
+    outColor = vec4(col, 1.0);
+    return;
+  }
+
+  float r0 = -1e30;
+  float r1 = 1e30;
+  int a1 = -1;
+  if (uCutDir == vec3(0.0)) { r0 = 1e30; r1 = -1e30; }
+  cutAxis(0, uCutDir.x, uCut.x, uHalf.x, ro.x, rd.x, r0, r1, a1);
+  cutAxis(1, uCutDir.y, uCut.y, uHalf.y, ro.y, rd.y, r0, r1, a1);
+  cutAxis(2, uCutDir.z, uCut.z, uHalf.z, ro.z, rd.z, r0, r1, a1);
+
+  float th;
+  int hit;
+  int face = -1;
+  if (r0 < r1 && r1 > t0 && r0 < t1) {
+    hit = march(ro, rd, t0, min(t1, r0), th);
+    if (hit == 0) {
+      hit = march(ro, rd, max(t0, r1), t1, th);
+      if (hit == 1 && r1 > t0) face = a1;
+    }
+  } else {
+    hit = march(ro, rd, t0, t1, th);
+  }
+  if (hit == 0) { outColor = vec4(bg, 1.0); return; }
+  vec3 p = ro + rd * th;
+  vec3 col;
+  if (hit == 2) col = shade(p, rd, normalAt(p));
+  else if (face >= 0) col = outline(faceShade(grey(volAt(p)), face, rd), p, face, th * uPix * 1.5, true);
+  else col = grey(volAt(p));
+  outColor = vec4(col, 1.0);
+}`;
+
+  const v3 = {
+    add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+    mul: (a, s) => [a[0] * s, a[1] * s, a[2] * s],
+    cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+    norm: (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; },
+  };
+
+  function camera(aspect, half) {
+    const az = state.cam.az * Math.PI / 180, el = state.cam.el * Math.PI / 180;
+    const d = [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)];
+    const tanHalf = Math.tan(16 * Math.PI / 180);
+    const radius = Math.hypot(half[0], half[1], half[2]);
+    const dist = radius / Math.sin(Math.atan(tanHalf * Math.min(1, aspect))) * 0.78 / state.cam.zoom;
+    const f = v3.mul(d, -1);
+    const right = v3.norm(v3.cross(f, [0, 0, 1]));
+    const up = v3.cross(right, f);
+    const light = v3.norm(v3.add(v3.add(v3.mul(f, -1), v3.mul(up, 0.7)), v3.mul(right, -0.45)));
+    return { pos: v3.mul(d, dist), f, right, up, tanHalf, light };
+  }
+
+  function downsample(data, dims, f) {
+    const [nx, ny, nz] = dims, mx = Math.ceil(nx / f), my = Math.ceil(ny / f), mz = Math.ceil(nz / f);
+    const out = new Uint8Array(mx * my * mz);
+    let p = 0;
+    for (let z = 0; z < mz; z++) for (let y = 0; y < my; y++) {
+      const row = nx * (y * f + ny * z * f);
+      for (let x = 0; x < mx; x++) out[p++] = data[row + x * f];
+    }
+    return { data: out, dims: [mx, my, mz] };
+  }
+
+  const R3 = {
+    gl: null, prog: null, loc: {}, textures: new Map(), current: null, maxTex: 0,
+    init(canvas) {
+      const gl = canvas.getContext("webgl2", { antialias: false, depth: false, alpha: false, powerPreference: "high-performance" });
+      if (!gl) return false;
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      };
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      gl.useProgram(p);
+      gl.bindVertexArray(gl.createVertexArray());
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const a = gl.getAttribLocation(p, "aPos");
+      gl.enableVertexAttribArray(a);
+      gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+      for (const n of ["uVol", "uMask", "uCamPos", "uCamRight", "uCamUp", "uCamFwd", "uTanHalf", "uAspect", "uHalf",
+                       "uCut", "uCutDir", "uMode", "uBright", "uContrast", "uStep", "uTexel", "uLight", "uPix"]) this.loc[n] = gl.getUniformLocation(p, n);
+      gl.uniform1i(this.loc.uVol, 0);
+      gl.uniform1i(this.loc.uMask, 1);
+      this.gl = gl; this.prog = p;
+      this.maxTex = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) || 256;
+      return true;
+    },
+    texture(data, dims) {
+      const gl = this.gl, t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_3D, t);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, dims[0], dims[1], dims[2], 0, gl.RED, gl.UNSIGNED_BYTE, data);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, w, gl.CLAMP_TO_EDGE);
+      return t;
+    },
+    use(scan) {
+      let t = this.textures.get(scan.id);
+      if (!t) {
+        let vol = scan.vol, mask = scan.mask, dims = scan.dims;
+        const f = Math.ceil(Math.max(dims[0], dims[1], dims[2]) / this.maxTex);
+        if (f > 1) { const a = downsample(vol, dims, f); mask = downsample(mask, dims, f).data; vol = a.data; dims = a.dims; }
+        t = { vol: this.texture(vol, dims), mask: this.texture(mask, dims), dims };
+        this.textures.set(scan.id, t);
+      }
+      this.current = t;
+    },
+    render(canvas, quality) {
+      const gl = this.gl, L = this.loc, scan = state.scan;
+      if (!gl || !this.current || !scan) return;
+      const W = canvas.width, H = canvas.height, [nx, ny, nz] = scan.dims, sp = scan.spacing;
+      const half = [nx * sp / 2, ny * sp / 2, nz * sp / 2];
+      const cam = camera(W / H, half);
+      gl.viewport(0, 0, W, H);
+      gl.useProgram(this.prog);
+      gl.uniform3fv(L.uCamPos, cam.pos); gl.uniform3fv(L.uCamRight, cam.right);
+      gl.uniform3fv(L.uCamUp, cam.up); gl.uniform3fv(L.uCamFwd, cam.f);
+      gl.uniform1f(L.uTanHalf, cam.tanHalf); gl.uniform1f(L.uAspect, W / H);
+      gl.uniform3fv(L.uHalf, half);
+      gl.uniform3f(L.uCut, (state.pos[0] + 0.5) / nx, (state.pos[1] + 0.5) / ny, (state.pos[2] + 0.5) / nz);
+      gl.uniform3fv(L.uCutDir, state.cut);
+      gl.uniform1i(L.uMode, state.mode);
+      gl.uniform1f(L.uBright, state.bright); gl.uniform1f(L.uContrast, state.contrast);
+      gl.uniform1f(L.uStep, Math.max(sp * (quality ? 0.8 : 1.6), 4 * Math.hypot(half[0], half[1], half[2]) / 1100));
+      const td = this.current.dims;
+      gl.uniform3f(L.uTexel, 1 / td[0], 1 / td[1], 1 / td[2]);
+      gl.uniform3fv(L.uLight, cam.light);
+      gl.uniform1f(L.uPix, 2 * cam.tanHalf / H);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, this.current.vol);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_3D, this.current.mask);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+  };
+
+  // ---------- drawing ----------
+  const flats = {};
+  const cv3d = $("cv3d");
+  let rafId = 0, settle = 0, need2d = false, need3d = false;
+
+  function requestDraw(two, three) {
+    need2d = need2d || two; need3d = need3d || three;
+    if (!rafId) rafId = requestAnimationFrame(drawNow);
+  }
+  function drawNow() {
+    rafId = 0;
+    if (!state.scan) return;
+    if (need2d) for (const k in flats) flats[k].draw();
+    if (need3d && R3.gl) R3.render(cv3d, performance.now() >= state.busyUntil);
+    need2d = need3d = false;
+    debug.frames++;
+  }
+  // While something is being dragged the 3D view uses bigger steps, then redraws sharp once you stop.
+  function busy() {
+    state.busyUntil = performance.now() + 140;
+    clearTimeout(settle);
+    settle = setTimeout(() => requestDraw(false, true), 170);
+  }
+  function resizeCanvas(c, maxDpr) {
+    const r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  }
+  function resizeAll() {
+    resizeCanvas(cv3d, 1.5);
+    for (const k in flats) resizeCanvas(flats[k].canvas, 2);
+  }
+
+  function setPos(axis, value) {
+    if (!state.scan) return;
+    const n = state.scan.dims[axis], v = clamp(Math.round(value), 0, n - 1);
+    if (v === state.pos[axis]) return;
+    state.pos[axis] = v;
+    state.frac[axis] = n > 1 ? v / (n - 1) : 0.5;
+    const key = AXIS_KEY[axis];
+    $("sl-" + key).value = v;
+    $("n-" + key).textContent = (v + 1) + " / " + n;
+    busy();
+    requestDraw(true, true);
+  }
+
+  // ---------- loading scans ----------
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = () => { s.remove(); resolve(); };
+      s.onerror = () => { s.remove(); reject(new Error("Could not load " + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  function base64Bytes(str) {
+    const bin = atob(str), n = bin.length, out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function gunzip(bytes) {
+    if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to open the scan files. Please update Safari or Chrome.");
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  function fetchScan(entry) {
+    if (!state.cache.has(entry.id)) {
+      const job = (async () => {
+        await loadScript("scans/" + entry.file);
+        const raw = window.MRI_DATA && window.MRI_DATA[entry.id];
+        if (!raw) throw new Error("The scan file " + entry.file + " looks incomplete.");
+        delete window.MRI_DATA[entry.id];
+        const bytes = await gunzip(base64Bytes(raw.data));
+        const n = raw.dims[0] * raw.dims[1] * raw.dims[2];
+        if (bytes.length < 2 * n) throw new Error("The scan file " + entry.file + " looks incomplete.");
+        return { id: entry.id, dims: raw.dims, spacing: raw.spacing, vol: bytes.subarray(0, n), mask: bytes.subarray(n, 2 * n) };
+      })();
+      state.cache.set(entry.id, job);
+      job.catch(() => state.cache.delete(entry.id));
+    }
+    return state.cache.get(entry.id);
+  }
+
+  let showToken = 0;
+  async function showScan(id) {
+    const entry = state.index.find((e) => e.id === id);
+    if (!entry) return;
+    const token = ++showToken;
+    const timer = setTimeout(() => { overlay3d("Loading scan…"); $("status").textContent = "Loading…"; }, 60);
+    let scan;
+    try {
+      scan = await fetchScan(entry);
+    } catch (err) {
+      clearTimeout(timer);
+      overlay3d("");
+      showError(err.message);
+      return;
+    }
+    clearTimeout(timer);
+    if (token !== showToken) return;
+    state.scan = scan;
+    for (let a = 0; a < 3; a++) {
+      const n = scan.dims[a], key = AXIS_KEY[a];
+      state.pos[a] = clamp(Math.round(state.frac[a] * (n - 1)), 0, n - 1);
+      const sl = $("sl-" + key);
+      sl.max = n - 1; sl.value = state.pos[a];
+      $("n-" + key).textContent = (state.pos[a] + 1) + " / " + n;
+    }
+    if (R3.gl) R3.use(scan);
+    $("status").textContent = entry.series ? "Series: " + entry.series : "";
+    if (R3.gl) overlay3d("");
+    need2d = need3d = true;
+    drawNow();
+    debug.ready = true;
+    debug.shown = id;
+  }
+
+  // ---------- controls ----------
+  function setMode(m) {
+    state.mode = m;
+    $("mode-cut").classList.toggle("on", m === 0);
+    $("mode-planes").classList.toggle("on", m === 1);
+    for (const k of AXIS_KEY) $("cut-" + k).classList.toggle("off", m === 1);
+    requestDraw(false, true);
+  }
+
+  function wire() {
+    for (const k of AXIS_KEY) {
+      const axis = VIEW_AXIS[k];
+      $("sl-" + k).addEventListener("input", (e) => setPos(axis, +e.target.value));
+      const cut = $("cut-" + k);
+      cut.value = String(state.cut[axis]);
+      cut.addEventListener("change", () => { state.cut[axis] = +cut.value; requestDraw(false, true); });
+    }
+    $("mode-cut").addEventListener("click", () => setMode(0));
+    $("mode-planes").addEventListener("click", () => setMode(1));
+    for (const b of document.querySelectorAll("[data-view]")) {
+      b.addEventListener("click", () => { Object.assign(state.cam, PRESETS[b.dataset.view]); requestDraw(false, true); });
+    }
+    const onDisplay = () => {
+      state.bright = +$("bright").value; state.contrast = +$("contrast").value;
+      buildLut(); busy(); requestDraw(true, true);
+    };
+    $("bright").addEventListener("input", onDisplay);
+    $("contrast").addEventListener("input", onDisplay);
+    $("reset-display").addEventListener("click", () => { $("bright").value = 0; $("contrast").value = 1; onDisplay(); });
+    $("cross").addEventListener("change", (e) => { state.cross = e.target.checked; requestDraw(true, false); });
+
+    let drag = null;
+    cv3d.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY }; cv3d.setPointerCapture(e.pointerId); cv3d.classList.add("dragging"); });
+    cv3d.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag = { x: e.clientX, y: e.clientY };
+      state.cam.az -= dx * 0.45;
+      state.cam.el = clamp(state.cam.el + dy * 0.45, -89, 89);
+      busy(); requestDraw(false, true);
+    });
+    const end = () => { drag = null; cv3d.classList.remove("dragging"); };
+    cv3d.addEventListener("pointerup", end);
+    cv3d.addEventListener("pointercancel", end);
+    cv3d.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const d = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      state.cam.zoom = clamp(state.cam.zoom * Math.exp(-d * 0.0015), 0.5, 6);
+      busy(); requestDraw(false, true);
+    }, { passive: false });
+    cv3d.addEventListener("dblclick", () => { Object.assign(state.cam, DEFAULT_CAM); requestDraw(false, true); });
+
+    const ro = new ResizeObserver(() => { resizeAll(); need2d = need3d = true; drawNow(); });
+    ro.observe($("stage3d"));
+    for (const k in flats) ro.observe(flats[k].canvas.parentElement);
+  }
+
+  function init() {
+    buildLut();
+    for (const k of ["ax", "cor", "sag"]) flats[k] = new Flat(k);
+    const index = window.MRI_INDEX;
+    if (!Array.isArray(index) || !index.length) {
+      overlay3d("");
+      showError("No scans found next to this page. Run prepare.py first (see the notes at the top of that file).");
+      return;
+    }
+    state.index = index;
+    const sel = $("scan");
+    for (const e of index) {
+      const o = document.createElement("option");
+      o.value = e.id;
+      o.textContent = e.dateLabel + " — " + e.label;
+      sel.appendChild(o);
+    }
+    const latest = index.reduce((a, b) => (b.date > a.date ? b : a)).date;
+    const first = index.find((e) => e.date === latest);
+    sel.value = first.id;
+    sel.addEventListener("change", () => showScan(sel.value));
+    try {
+      if (!R3.init(cv3d)) overlay3d("The 3D view needs WebGL 2, which this browser doesn't offer. The flat views still work.");
+    } catch (err) {
+      console.error(err);
+      R3.gl = null;
+      overlay3d("The 3D view couldn't start (" + err.message + "). The flat views still work.");
+    }
+    wire();
+    resizeAll();
+    showScan(first.id).then(() => {
+      // Decode the other scans in the background so switching is instant.
+      setTimeout(async () => {
+        for (const e of index) { try { await fetchScan(e); } catch (err) { /* reported when selected */ } }
+        debug.preloaded = true;
+      }, 800);
+    });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
